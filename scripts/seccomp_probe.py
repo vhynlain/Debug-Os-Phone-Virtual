@@ -39,8 +39,7 @@ def symbols(lib, nm):
                 rows.append((int(m.group(1), 16), int(m.group(2), 16), m.group(3)))
         return rows
     rows = parse(run([nm, "-S", "--defined-only", lib]))
-    if rows:
-        return rows, ".symtab"
+    src = ".symtab" if rows else ""
     oc = tool("llvm-objcopy", "objcopy")
     if oc:
         with tempfile.TemporaryDirectory() as d:
@@ -49,12 +48,16 @@ def symbols(lib, nm):
             if os.path.isfile(raw) and os.path.getsize(raw):
                 try:
                     open(os.path.join(d, "dd"), "wb").write(lzma.decompress(open(raw, "rb").read()))
-                    rows = parse(run([nm, "-S", "--defined-only", os.path.join(d, "dd")]))
-                    if rows:
-                        return rows, ".gnu_debugdata"
+                    dd = parse(run([nm, "-S", "--defined-only", os.path.join(d, "dd")]))
+                    if dd:
+                        rows, src = rows + dd, (src + "+" if src else "") + ".gnu_debugdata"
                 except lzma.LZMAError:
                     pass
-    return parse(run([nm, "-S", "--defined-only", "-D", lib])), ".dynsym"
+    # .dynsym SELALU digabung: fungsi ekspor (mis. _Z18set_seccomp_filterv) tidak ada di debugdata
+    dy = parse(run([nm, "-S", "--defined-only", "-D", lib]))
+    seen = {r[:3] for r in rows}
+    rows += [r for r in dy if r[:3] not in seen]
+    return rows, (src + "+" if src else "") + ".dynsym"
 
 
 def probe(label, root, rel, pat, od, nm, out, limit=400):

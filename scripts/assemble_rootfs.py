@@ -6,7 +6,7 @@ bertanda TYLOADER yang membuat guest jalan tanpa root dan memakai binder virtual
 HANYA biner yang terbukti terkait, sisanya tetap dari Google. Daftar timpaan dihitung dari isi donor, bukan
 ditulis tangan, dan dicatat lengkap supaya iterasi berikutnya tahu apa yang diganti.
 
-Empat kelompok timpaan:
+Lima kelompok timpaan:
   marker : berkas donor yang memuat TYLOADER / io.twoyi / vbinder / vhwbinder (init, linker64, libc, adbd, mdnsd,
            charger, su, libbinder, libhwbinder, libvbinder, libvhwbinder, servicemanager, *_servicemanager, egl klien)
   gfx    : klien grafis guest (egl, gralloc, *_enc, libOpenglSystemCommon). Harus cocok dengan libOpenglRender di APK.
@@ -15,8 +15,12 @@ Empat kelompok timpaan:
   rc     : system/etc/init/*.rc milik donor (hanya bila --boot twoyi). Twoyi mengubah rc netd/vold menjadi
            'class svc', lmkd/gatekeeperd 'disabled', dst. rc Google yang tertinggal membuat netd/vold dimulai
            sebagai 'class main' lalu mati signal 1 berulang (terlihat di boot log 21 Des 2026).
+  policy : system/etc/seccomp_policy/* milik donor (mediaextractor.policy donor menambah syscall yang dipakai libc Twoyi).
   boot   : berkas tingkat atas (init*.rc, ueventd*.rc, default.prop, sepolicy, *_contexts, rom.ini) dan sbin/.
            Dimatikan dengan --boot google.
+
+Selain timpaan, libandroid_runtime.so Google DITAMBAL 4 byte (patch_zygote_seccomp.py) supaya zygote tidak memasang
+filter seccomp. Gagal menambal = skrip berhenti dengan kode 6 (paket tidak boleh dipakai).
 
 Keluaran di --dist:
   <nama>.tar.gz   paket (format yang diterima RomPack.gate di app)
@@ -34,6 +38,7 @@ CATATAN JUJUR: belum pernah dijalankan pada image Google dan rootfs Twoyi asli. 
 import argparse, fnmatch, hashlib, json, os, re, shlex, shutil, stat, struct, subprocess, sys, zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import patch_zygote_seccomp as psz  # noqa: E402
 import rom_pack as rp  # noqa: E402  (pakai ulang: unduh, sparse, GPT, ext4, ramdisk, hitung arsip)
 
 MARKERS = (b"TYLOADER", b"io.twoyi", b"vbinder", b"vhwbinder")
@@ -48,6 +53,10 @@ GFX_GLOBS = (
 
 
 RC_GLOB = "system/etc/init/*"
+# seccomp_policy donor: libc Twoyi memakai syscall tambahan (memfd_create, sendto, ...) yang diblok policy Google
+# -> mediaextractor mati. Terbukti di -STRINGS-DIFF: donor menambah "# for twoyi" + 6 syscall.
+POLICY_GLOB = "system/etc/seccomp_policy/*"
+ZYGOTE_LIB = "system/lib64/libandroid_runtime.so"
 # Berkas yang dilaporkan beda string/isinya (-STRINGS-DIFF.txt), dibaca SEBELUM ditimpa. Bahan tebakan iterasi berikutnya.
 INTEREST = (
     "system/lib64/libandroid_runtime.so", "system/lib64/libprocessgroup.so", "system/lib64/libhardware_legacy.so",
@@ -112,7 +121,7 @@ def scan_markers(donor, entries):
 
 
 def classify(donor, entries, boot):
-    """{rel: kelompok}. Urutan prioritas: marker, gfx, rc, boot."""
+    """{rel: kelompok}. Urutan prioritas: marker, gfx, rc, policy, boot."""
     plan = {}
     marker =set(scan_markers(donor, [e for e in entries if not e[0].startswith(EXCLUDE_TOP)]))
     for rel, k in entries:
@@ -124,6 +133,8 @@ def classify(donor, entries, boot):
             plan[rel] = "gfx"
         elif boot == "twoyi" and fnmatch.fnmatch(rel, RC_GLOB):
             plan[rel] = "rc"
+        elif boot == "twoyi" and fnmatch.fnmatch(rel, POLICY_GLOB):
+            plan[rel] = "policy"
         elif boot == "twoyi" and ("/" not in rel or rel.startswith("sbin/")):
             plan[rel] = "boot"
     return plan
@@ -604,6 +615,19 @@ def main():
     for r in rows:
         acts[r[3]] = acts.get(r[3], 0) + 1
     print(f"## hasil timpa: {acts}")
+    patches = []
+    if a.boot == "twoyi":
+        zl = os.path.join(resolve_parent(base, ZYGOTE_LIB), ZYGOTE_LIB.split("/")[-1])
+        if not os.path.isfile(zl):
+            raise SystemExit(f"GAGAL: {ZYGOTE_LIB} tidak ada di base, tidak bisa ditambal")
+        os.chmod(zl, os.stat(zl).st_mode | 0o600)
+        old = sha256(zl)
+        status, at = psz.patch_file(zl)
+        print(f"## tambalan zygote seccomp: {status}" + (f" @ {at:#x}" if at is not None else ""))
+        if status not in ("ditambal", "sudah"):
+            raise SystemExit(f"GAGAL: tanda-tangan Seccomp_setPolicy {status} di {ZYGOTE_LIB}. Lihat -SECCOMP-PROBE.txt")
+        rows.append(("patch", ZYGOTE_LIB, os.path.relpath(zl, base), "ditambal" if status == "ditambal" else "sudah-ditambal", old, sha256(zl)))
+        patches.append({"file": ZYGOTE_LIB, "status": status, "offset": at})
     with open(os.path.join(a.dist, name + "-OVERLAY.tsv"), "w") as f:
         f.write("kelompok\tpath_donor\tpath_tujuan\taksi\tsha256_lama\tsha256_baru\n")
         for r in rows:
@@ -638,7 +662,7 @@ def main():
            "file": os.path.basename(out), "size": size, "sha256": sha256(out),
            "source_url": img["url"], "source_sha1": img["sha1"], "source_tag": img["tag"],
            "partitions": rep["partitions"], "skipped": rep["skipped"],
-           "boot": a.boot, "check_warnings": check_warn, "overlay": {"by_group": by, "by_action": acts},
+           "boot": a.boot, "patches": patches, "check_warnings": check_warn, "overlay": {"by_group": by, "by_action": acts},
            "base_had_init": base_had_init, "has_init": has_init,
            "rootfs_entries": n_root, "archive_entries": n_tar,
            "complete": bool(has_init and n_tar == n_root), "boot_verified": False}
