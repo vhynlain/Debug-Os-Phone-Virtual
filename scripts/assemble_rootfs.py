@@ -39,6 +39,7 @@ import argparse, fnmatch, hashlib, json, os, re, shlex, shutil, stat, struct, su
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import patch_zygote_seccomp as psz  # noqa: E402
+import patch_zygote_fd as pfd  # noqa: E402
 import rom_pack as rp  # noqa: E402  (pakai ulang: unduh, sparse, GPT, ext4, ramdisk, hitung arsip)
 
 MARKERS = (b"TYLOADER", b"io.twoyi", b"vbinder", b"vhwbinder")
@@ -628,6 +629,13 @@ def main():
             raise SystemExit(f"GAGAL: tanda-tangan Seccomp_setPolicy {status} di {ZYGOTE_LIB}. Lihat -SECCOMP-PROBE.txt")
         rows.append(("patch", ZYGOTE_LIB, os.path.relpath(zl, base), "ditambal" if status == "ditambal" else "sudah-ditambal", old, sha256(zl)))
         patches.append({"file": ZYGOTE_LIB, "status": status, "offset": at})
+        old = sha256(zl)
+        ok, res = pfd.patch_file(zl)
+        print(f"## tambalan whitelist fd zygote: {res}")
+        if not ok:
+            raise SystemExit(f"GAGAL: tanda-tangan CreateFromFd tidak cocok di {ZYGOTE_LIB}: {res}")
+        rows.append(("patch-fd", ZYGOTE_LIB, os.path.relpath(zl, base), "ditambal", old, sha256(zl)))
+        patches.append({"file": ZYGOTE_LIB, "status": "fd-whitelist", "offset": [a_ for _, a_ in res.values()]})
     with open(os.path.join(a.dist, name + "-OVERLAY.tsv"), "w") as f:
         f.write("kelompok\tpath_donor\tpath_tujuan\taksi\tsha256_lama\tsha256_baru\n")
         for r in rows:

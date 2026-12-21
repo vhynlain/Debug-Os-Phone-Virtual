@@ -16,7 +16,7 @@ DEFAULT_LIB = "system/lib64/libandroid_runtime.so"
 # Seccomp: sudah dibahas (lihat patch_zygote_seccomp.py). FileDescriptor*: zygote 22 Des abort di
 # Zygote.cpp:523 "Unable to construct file descriptor table"; string "Not whitelisted : ", "Unsupported st_mode " dan
 # ") with empty path." ada di Google tapi TIDAK di Twoyi (FileDescriptorInfo::CreateFromFd diubah Twoyi).
-DEFAULT_PAT = r"seccomp|Seccomp|FileDescriptorInfo|FileDescriptorTable"
+DEFAULT_PAT = r"seccomp|Seccomp|FileDescriptorInfo|FileDescriptorTable|FileDescriptorWhitelist|ForkAndSpecialize"
 
 
 def tool(*names):
