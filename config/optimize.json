@@ -1,0 +1,5 @@
+{
+ "_comment": "Aturan optimasi rootfs. SENGAJA KOSONG: isi hanya setelah tes booting membuktikan apa yang aman dibuang. remove = pola glob relatif ke rootfs. props = ditulis ke system/build.prop.",
+ "remove": [],
+ "props": {}
+}

@@ -1,0 +1,118 @@
+# Membuktikan implementasi translate_path kita SAMA dengan kode asli Twoyi.
+# Kode asli (libc.so arm64) dijalankan di emulator Unicorn sebagai "kunci jawaban", lalu dibandingkan
+# dengan translate-path/tp.c pada puluhan ribu kasus. Hasil: laporan kecil + paket "all".
+#
+# Sumber libc.so: sama dengan rootfs-extract.yml (source_url -> twoyi/twoyi -> release rootfs-mirror).
+name: Translate Verify (oracle vs implementasi kita)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_url:
+        description: "(opsional) URL langsung ke .apk Twoyi atau rootfs.7z"
+        default: ""
+      cases:
+        description: "Jumlah kasus translate_path acak (20000 ~ 90 detik)"
+        default: "20000"
+      seed:
+        description: "Seed acak (ganti untuk mencoba kasus lain)"
+        default: "1"
+      mutation:
+        description: "Jalankan uji mutasi harness (13 bug suntikan, ~1 menit)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_URL: ${{ inputs.source_url }}
+      CASES: ${{ inputs.cases }}
+      SEED: ${{ inputs.seed }}
+      MUTATION: ${{ inputs.mutation }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Alat bantu
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc unzip xxd file
+          sudo apt-get install -y -q 7zip || sudo apt-get install -y -q p7zip-full
+          pip install unicorn pyelftools
+
+      - name: "1. Ambil rootfs.7z (URL, twoyi/twoyi, atau mirror) dan ekstrak"
+        run: |
+          set -u
+          mkdir -p src twoyi/rootfs
+          SRC=""
+          if [ -n "$SOURCE_URL" ] && curl -fL --retry 3 -o src/download "$SOURCE_URL"; then SRC=url; fi
+          if [ -z "$SRC" ] && gh release download -R twoyi/twoyi --pattern '*.apk' -D src; then SRC=twoyi; fi
+          if [ -z "$SRC" ] && gh release download rootfs-mirror -R "$GITHUB_REPOSITORY" --pattern 'rootfs.7z' -D src; then SRC=mirror; fi
+          [ -n "$SRC" ] || { echo "::error::semua sumber gagal; beri source_url atau jalankan rootfs-extract dengan mirror=true"; exit 1; }
+          F=$(ls -S src/* | head -1)
+          case "$(head -c 6 "$F" | xxd -p)" in
+            377abcaf271c*) cp "$F" twoyi/rootfs.7z ;;
+            504b*)         unzip -o -q "$F" 'assets/rootfs.7z' -d twoyi/apk && cp twoyi/apk/assets/rootfs.7z twoyi/rootfs.7z ;;
+            *)             echo "::error::format tak dikenali"; exit 1 ;;
+          esac
+          S7=$(command -v 7zz || command -v 7z || command -v 7za)
+          "$S7" l -slt twoyi/rootfs.7z > twoyi/archive-listing.txt || true
+          rc=0; "$S7" x -y -snld -otwoyi/rootfs twoyi/rootfs.7z > twoyi/7z.log 2>&1 || rc=$?
+          [ "$rc" -ge 2 ] && { tail -20 twoyi/7z.log; exit "$rc"; }
+          R=twoyi/rootfs/rootfs; [ -d "$R/system" ] || R=twoyi/rootfs
+          echo "ROOTFS=$R" >> "$GITHUB_ENV"
+          test -f "$R/system/lib64/libc.so" || { echo "::error::libc.so tidak ada di rootfs"; exit 1; }
+          { echo "sumber: $SRC"; sha256sum twoyi/rootfs.7z "$R/system/lib64/libc.so"; } | tee SOURCE.txt
+
+      - name: "2. Bangun implementasi referensi (C) dan cek sintaks"
+        working-directory: translate-path
+        run: |
+          gcc -Wall -Wextra -Werror -O2 -shared -fPIC -o libtp.so tp.c
+          echo "tp.c dikompilasi tanpa peringatan"
+
+      - name: "3. Uji beda: kode asli vs tp.c"
+        id: verify
+        working-directory: translate-path
+        run: |
+          mkdir -p ../all
+          set +e
+          python3 verify.py --libc "../$ROOTFS/system/lib64/libc.so" --out ../all --n "$CASES" --seed "$SEED" | tail -30
+          echo "rc=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          set -e
+          cat ../all/REPORT.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "4. Uji mutasi harness (apakah 0 selisih bisa dipercaya?)"
+        if: env.MUTATION == 'true'
+        working-directory: translate-path
+        run: |
+          python3 mutate.py "../$ROOTFS/system/lib64/libc.so" 600 ../all/MUTATION.md
+          cat ../all/MUTATION.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "5. Audit symlink (absolut vs relatif) dan kemas paket \"all\""
+        if: always()
+        run: |
+          mkdir -p all/src
+          [ -d "${ROOTFS:-}" ] && python3 translate-path/symlink_audit.py "$ROOTFS" twoyi/archive-listing.txt > all/SYMLINK-AUDIT.md || true
+          cp translate-path/SPEC-translate-path.md all/
+          cp translate-path/{tp.h,tp.c,oracle.py,verify.py,mutate.py,symlink_audit.py} all/src/
+          cp SOURCE.txt all/ 2>/dev/null || true
+          [ -f twoyi/7z.log ] && cp twoyi/7z.log all/
+          cat all/SYMLINK-AUDIT.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          ls -la all
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: translate-all
+          path: all
+          retention-days: 30
+
+      # Gagalkan job SETELAH artefak terunggah, supaya laporan selisih tetap bisa diunduh.
+      - name: Hasil akhir
+        if: always() && steps.verify.outputs.rc != '' && steps.verify.outputs.rc != '0'
+        run: echo "::error::Ada selisih antara kode asli dan tp.c; lihat all/REPORT.md"; exit 1

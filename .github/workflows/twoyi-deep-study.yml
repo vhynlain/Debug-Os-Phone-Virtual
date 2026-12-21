@@ -1,0 +1,196 @@
+# Bongkar 4 hal: execve+libloader, UID/GID, vbinder, grafis. Cukup satu berkas ini.
+name: Twoyi Deep Study
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Alat
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q binutils-aarch64-linux-gnu unzip
+          sudo apt-get install -y -q 7zip || sudo apt-get install -y -q p7zip-full
+
+      - name: Ambil APK Twoyi (mirror sendiri, lalu rilis resmi)
+        run: |
+          mkdir -p src apk rootfs
+          gh release download rootfs-mirror -R "$GITHUB_REPOSITORY" --pattern source.apk -D src \
+            || gh release download -R twoyi/twoyi --pattern '*.apk' -D src
+          unzip -q -o "$(ls src/*.apk | head -1)" 'assets/rootfs.7z' 'lib/arm64-v8a/*' -d apk
+          rc=0
+          $(command -v 7zz || command -v 7z) x -y -snld -orootfs apk/assets/rootfs.7z > 7z.log 2>&1 || rc=$?
+          [ "$rc" -lt 2 ] || { tail -20 7z.log; exit "$rc"; }
+
+      - name: Analisis
+        run: |
+          cat > an.py <<'PY'
+          import bisect, collections, os, re, struct, subprocess, sys
+          PRE = os.environ.get("CROSS", "aarch64-linux-gnu-")
+          ROOT, APKLIB, OUT = sys.argv[1], sys.argv[2], sys.argv[3]
+
+          def run(tool, *a):
+              return subprocess.run([PRE + tool, *a], capture_output=True, text=True, errors="replace").stdout
+
+          class Elf:
+              def __init__(s, path):
+                  s.data = open(path, "rb").read()
+                  d = s.data
+                  phoff = struct.unpack_from("<Q", d, 32)[0]
+                  size, num = struct.unpack_from("<HH", d, 54)
+                  s.loads = []
+                  for i in range(num):
+                      t, _, off, va, _, fsz = struct.unpack_from("<IIQQQQ", d, phoff + i * size)
+                      if t == 1:
+                          s.loads.append((va, off, fsz))
+                  s.names, s.exports, s.imports = {}, set(), set()
+                  for ln in run("readelf", "-W", "--syms", "--dyn-syms", path).splitlines():
+                      f = ln.split()
+                      if len(f) < 8 or f[3] != "FUNC":
+                          continue
+                      name = f[7].split("@")[0]
+                      if f[6] == "UND":
+                          s.imports.add(name)
+                      elif int(f[1], 16):
+                          s.names.setdefault(int(f[1], 16), name)
+                          if f[4] != "LOCAL":
+                              s.exports.add(name)
+                  s.ins, starts = [], set(s.names)
+                  for ln in run("objdump", "-d", "--no-show-raw-insn", path).splitlines():
+                      m = re.match(r"\s*([0-9a-f]+):\s+(\S+)\s*(.*)", ln)
+                      if m:
+                          a, op, arg = int(m[1], 16), m[2], m[3]
+                          s.ins.append((a, op, arg))
+                          if op == "bl":
+                              starts.add(int(arg.split()[0], 16))
+                      else:
+                          m = re.match(r"([0-9a-f]+) <(.+)>:$", ln)
+                          if m:
+                              starts.add(int(m[1], 16))
+                              s.names.setdefault(int(m[1], 16), m[2])
+                  s.starts = sorted(starts)
+
+              def string(s, va):
+                  for v, off, sz in s.loads:
+                      if v <= va < v + sz:
+                          o = off + va - v
+                          e = s.data.find(b"\0", o, o + 200)
+                          t = s.data[o:e] if e > o else b""
+                          if len(t) >= 3 and all(32 <= c < 127 or c in (9, 10) for c in t):
+                              return t.decode().replace("\n", "\\n")
+
+              def functions(s):
+                  fn = {}
+                  for a, op, arg in s.ins:
+                      i = bisect.bisect_right(s.starts, a) - 1
+                      st = s.starts[i] if i >= 0 else a
+                      f = fn.get(st)
+                      if not f:
+                          f = fn[st] = {"name": s.names.get(st, "sub_%x" % st), "asm": [], "str": [], "call": [], "svc": []}
+                          page, x8 = {}, None
+                      note = ""
+                      r = [x.strip() for x in arg.split("//")[0].split(",")]
+                      target = None
+                      if op == "adrp":
+                          page[r[0]] = int(r[1].split()[0], 16)
+                      elif op == "adr":
+                          target = int(r[1].split()[0], 16)
+                      elif op == "add" and len(r) == 3 and r[1] in page and r[2].startswith("#"):
+                          target = page[r[1]] + int(r[2][1:], 0)
+                      if target is not None:
+                          t = s.string(target)
+                          if t:
+                              f["str"].append(t)
+                              note = '  // "%s"' % t
+                      m = re.match(r"[wx]8, #(0x[0-9a-f]+|\d+)", arg)
+                      if op == "mov" and m:
+                          x8 = int(m[1], 0)
+                      if op == "svc":
+                          f["svc"].append(x8)
+                          note = "  // syscall %s %s" % (x8, SYS.get(x8, ""))
+                      if op in ("bl", "b"):
+                          m = re.search(r"<(.+)>", arg)
+                          if m and "+0x" not in m[1]:
+                              f["call"].append(m[1].replace("@plt", ""))
+                      f["asm"].append("%8x: %-7s %s%s" % (a, op, arg, note))
+                  return fn
+
+          SYS = {29:"ioctl",33:"mknodat",34:"mkdirat",35:"unlinkat",48:"faccessat",49:"chdir",56:"openat",57:"close",63:"read",64:"write",
+           78:"readlinkat",79:"fstatat",93:"exit",94:"exit_group",117:"ptrace",134:"rt_sigaction",143:"setregid",144:"setgid",145:"setreuid",
+           146:"setuid",147:"setresuid",149:"setresgid",167:"prctl",174:"getuid",175:"geteuid",176:"getgid",177:"getegid",198:"socket",
+           200:"bind",203:"connect",214:"brk",215:"munmap",220:"clone",221:"execve",222:"mmap",226:"mprotect",277:"seccomp",281:"execveat"}
+
+          def rx(p):
+              return re.compile(p, re.I)
+
+          # topik: (judul, [berkas], pola nama fungsi, pola string, pola fungsi yang dipanggil); pola None = tidak dipakai
+          TOPICS = {
+           "1-execve-loader": ("execve dan libloader", ["apk:libloader.so", "system/bin/linker64", "system/lib64/libc.so"],
+               rx(r"exec|shebang|loader"), rx(r"TYLOADER|loader64|linker64|LD_PRELOAD|LD_LIBRARY"), rx(r"execve")),
+           "2-uid-gid": ("Pemalsuan UID/GID", ["system/lib64/libc.so", "system/bin/linker64"],
+               rx(r"(get|set)(res|re|e|fs)?[ug]id(?![a-z])|getvuid|read_xid|[gs]etgroups|chown"), rx(r"vid/|/dev/vid"), rx(r"read_xid|getvuid")),
+           "3-vbinder": ("Binder virtual", ["system/lib64/libvbinder.so", "system/lib64/libvhwbinder.so", "system/lib64/libbinder.so",
+               "system/lib64/libhwbinder.so", "system/bin/servicemanager", "system/bin/hwservicemanager", "system/vendor/bin/vndservicemanager"],
+               rx(r"ProcessState.*(open|init|C[12]E)|talkWithDriver|binder_(open|loop|become)"), rx(r"binder|/dev/|/vid"), rx(r"^(open|open64|__open_2|ioctl|mmap|mmap64)$")),
+           "4-grafis": ("hwcomposer, gralloc, libOpenglRender", ["system/vendor/lib64/hw/hwcomposer.twoyi.so", "system/vendor/lib64/hw/gralloc.goldfish.so",
+               "system/vendor/lib64/libOpenglSystemCommon.so", "apk:libOpenglRender.so"],
+               rx(r"hwc|gralloc_(alloc|register|lock)|startOpenGLRenderer|setNativeWindow|SubWindow"), rx(r"/dev/|pipe|socket|twoyi|rootfs|/data/|opengles"),
+               rx(r"^(socket|connect|bind|ioctl|dlopen|__open_2|open)$")),
+          }
+
+          def analyse(key, title, files, rname, rstr, rcall):
+              d = os.path.join(OUT, key)
+              os.makedirs(d, exist_ok=True)
+              rep = ["# " + title, "", "Analisis statis. Nama sub_xxx dan batas fungsi adalah perkiraan."]
+              summary = []
+              for rel in files:
+                  path = os.path.join(APKLIB, rel[4:]) if rel.startswith("apk:") else os.path.join(ROOT, rel)
+                  name = os.path.basename(path)
+                  if not os.path.isfile(path):
+                      rep += ["", "## %s: TIDAK ADA" % rel]
+                      summary.append("| %s | %s | tidak ada | |" % (key, name))
+                      continue
+                  e = Elf(path)
+                  fn = e.functions()
+                  # libloader kecil: ambil semua fungsinya
+                  pick = [a for a, f in sorted(fn.items()) if not f["name"].endswith("@plt") and (name == "libloader.so" or rname.search(f["name"])
+                          or any(rstr.search(x) for x in f["str"]) or any(rcall.search(x) for x in f["call"]))]
+                  rep += ["", "## " + rel, "", "%d byte, %d fungsi, %d terpilih" % (len(e.data), len(fn), len(pick)),
+                          "", "Impor: " + ", ".join(sorted(e.imports))[:4000], "", "Ekspor: " + ", ".join(sorted(e.exports)[:150]), "",
+                          "| alamat | fungsi | syscall | string | memanggil |", "|---|---|---|---|---|"]
+                  cell = lambda v: "; ".join(dict.fromkeys(str(x) for x in v))[:300].replace("|", "\\|")
+                  for a in pick[:250]:
+                      f = fn[a]
+                      rep.append("| %x | %s | %s | %s | %s |" % (a, f["name"][:90], cell(SYS.get(n, n) for n in f["svc"] if n is not None), cell(f["str"]), cell(f["call"])))
+                  with open(os.path.join(d, name + ".asm.txt"), "w") as o:
+                      for a in pick[:250]:
+                          o.write("\n===== %x %s =====\n%s\n" % (a, fn[a]["name"], "\n".join(fn[a]["asm"][:1500])))
+                  sv = collections.Counter(SYS.get(n, str(n)) for f in fn.values() for n in f["svc"] if n is not None)
+                  summary.append("| %s | %s | %d | %s |" % (key, name, len(pick), ", ".join(k for k, _ in sv.most_common(12))))
+              open(os.path.join(d, "REPORT.md"), "w").write("\n".join(rep) + "\n")
+              return summary
+
+          rows = ["| topik | berkas | fungsi terpilih | syscall langsung |", "|---|---|---|---|"]
+          for k, v in TOPICS.items():
+              rows += analyse(k, *v)
+          open(os.path.join(OUT, "SUMMARY.md"), "w").write("\n".join(rows) + "\n")
+          print("\n".join(rows))
+          PY
+          R=rootfs/rootfs; [ -d "$R/system" ] || R=rootfs
+          python3 an.py "$R" apk/lib/arm64-v8a out
+          cat out/SUMMARY.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: twoyi-deep-study
+          path: out
+          retention-days: 30

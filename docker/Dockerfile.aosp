@@ -1,0 +1,15 @@
+# Image build AOSP per era. Parameter dari config/roms.json (build.docker_base, build.jdk_pkg).
+# CATATAN: paket berbeda antar versi Ubuntu; tiap paket dipasang satu-satu dan yang tidak ada dilewati.
+ARG BASE=ubuntu:20.04
+FROM ${BASE}
+ARG JDK_PKG=openjdk-11-jdk
+ENV DEBIAN_FRONTEND=noninteractive
+RUN if grep -qE "12.04|precise" /etc/os-release; then \
+      sed -i 's|archive.ubuntu.com|old-releases.ubuntu.com|;s|security.ubuntu.com|old-releases.ubuntu.com|' /etc/apt/sources.list; fi; \
+    apt-get update || true
+RUN for p in git-core gnupg flex bison build-essential zip curl zlib1g-dev gcc-multilib g++-multilib \
+      libc6-dev-i386 lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z1-dev libgl1-mesa-dev \
+      libxml2-utils xsltproc unzip fontconfig python python2 python3 rsync bc ccache lib32readline-dev \
+      libncurses5 libssl-dev imagemagick m4 gperf libncurses5-dev ${JDK_PKG}; do \
+      apt-get install -y --no-install-recommends "$p" || echo "SKIP paket: $p"; done; \
+    rm -rf /var/lib/apt/lists/*

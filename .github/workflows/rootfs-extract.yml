@@ -1,0 +1,250 @@
+# Ambil rootfs.7z (referensi Twoyi), simpan salinan sendiri, lalu bongkar untuk dipelajari.
+# Tujuan: memahami isi rootfs supaya kita bisa membuat OS baru di sistem kita sendiri.
+# Tidak ada kode Twoyi yang masuk ke produk: hasilnya laporan teks, manifest, dan berkas rc/prop kecil.
+#
+# Urutan sumber (dicoba berurutan, berhenti di yang pertama berhasil):
+#   1. input `source_url`   : URL langsung ke .apk Twoyi ATAU ke rootfs.7z (mis. mirror kamu sendiri)
+#   2. release twoyi/twoyi  : APK resmi, lalu diambil assets/rootfs.7z
+#   3. release `rootfs-mirror` di repo INI : salinan yang kamu simpan lewat input `mirror`
+# Jalankan sekali dengan mirror=true selama repo twoyi masih ada; setelah itu sumber 3 menjamin
+# pekerjaan ini tetap jalan walaupun repo aslinya hilang.
+name: Rootfs Extract (ambil rootfs.7z lalu bongkar)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_url:
+        description: "(opsional) URL langsung ke .apk Twoyi atau rootfs.7z"
+        default: ""
+      twoyi_tag:
+        description: "(opsional) tag rilis twoyi/twoyi; kosong = rilis terbaru"
+        default: ""
+      mirror:
+        description: "Simpan rootfs.7z + APK ke release 'rootfs-mirror' repo ini (cadangan permanen)"
+        type: boolean
+        default: true
+      keep_tree:
+        description: "Unggah seluruh pohon rootfs hasil ekstrak (tar.zst, besar) untuk dibuka di lokal"
+        type: boolean
+        default: false
+      deep:
+        description: "Bongkar mendalam: binder, translate_path, disassembly (lebih lama)"
+        type: boolean
+        default: true
+
+# contents: write hanya dipakai langkah mirror (membuat release di repo ini).
+permissions:
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_URL: ${{ inputs.source_url }}
+      TWOYI_TAG: ${{ inputs.twoyi_tag }}
+      MIRROR: ${{ inputs.mirror }}
+      KEEP_TREE: ${{ inputs.keep_tree }}
+      DEEP: ${{ inputs.deep }}
+      KNOWN_SHA256: 6ddd7424eb897310ee5858f2e392750ec5ad1f5bbef1e30c7d3493142cbf4ff1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Alat bantu
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q zstd binutils unzip file xxd
+          sudo apt-get install -y -q binutils-aarch64-linux-gnu || true
+          sudo apt-get install -y -q llvm || true
+          sudo apt-get install -y -q 7zip || sudo apt-get install -y -q p7zip-full
+
+      - name: 1. Ambil sumber (URL, twoyi/twoyi, atau mirror sendiri)
+        run: |
+          set -u
+          mkdir -p src twoyi/apk out
+          SRC=""
+          if [ -n "$SOURCE_URL" ]; then
+            echo "Mencoba source_url"
+            if curl -fL --retry 3 --retry-delay 5 -o src/download "$SOURCE_URL"; then SRC=url; else echo "::warning::source_url gagal"; fi
+          fi
+          if [ -z "$SRC" ]; then
+            echo "Mencoba release twoyi/twoyi ${TWOYI_TAG:-(terbaru)}"
+            if gh release download ${TWOYI_TAG:+"$TWOYI_TAG"} -R twoyi/twoyi --pattern '*.apk' -D src; then SRC=twoyi; else echo "::warning::twoyi/twoyi tidak bisa diunduh"; fi
+          fi
+          if [ -z "$SRC" ]; then
+            echo "Mencoba mirror ${GITHUB_REPOSITORY}@rootfs-mirror"
+            # source.apk ikut diambil: lib/*.so (libloader, libtwoyi, libOpenglRender) hanya ada di APK,
+            # tanpa itu langkah 6 (biner mesin) kosong begitu repo twoyi/twoyi hilang.
+            if gh release download rootfs-mirror -R "$GITHUB_REPOSITORY" --pattern 'rootfs.7z' --pattern 'source.apk' -D src; then SRC=mirror; else echo "::warning::mirror belum ada"; fi
+          fi
+          if [ -z "$SRC" ]; then
+            echo "::error::Semua sumber gagal. Beri source_url, atau unggah rootfs.7z ke release 'rootfs-mirror'."
+            exit 1
+          fi
+          echo "SRC_KIND=$SRC" >> "$GITHUB_ENV"
+          F=$(ls -S src/* | head -1)
+          echo "berkas sumber: $F ($(stat -c %s "$F") byte)"
+          # kenali isi dari byte pertama, bukan dari nama berkas
+          MAGIC=$(head -c 6 "$F" | xxd -p)
+          case "$MAGIC" in
+            377abcaf271c*) echo "format: 7z langsung"; cp "$F" twoyi/rootfs.7z ;;
+            504b*)         echo "format: APK/zip"
+                           unzip -l "$F" | grep -E 'assets/' | head -20
+                           unzip -o -q "$F" 'assets/*' 'lib/*' -d twoyi/apk
+                           test -f twoyi/apk/assets/rootfs.7z || { echo "::error::assets/rootfs.7z tidak ada di APK"; exit 1; }
+                           cp twoyi/apk/assets/rootfs.7z twoyi/rootfs.7z
+                           cp "$F" twoyi/source.apk ;;
+            *)             echo "::error::format tidak dikenali (magic=$MAGIC)"; exit 1 ;;
+          esac
+          {
+            echo "sumber: $SRC"; echo "tanggal: $(date -u +%FT%TZ)"
+            sha256sum twoyi/rootfs.7z; ls -l twoyi/rootfs.7z
+            [ -f twoyi/source.apk ] && sha256sum twoyi/source.apk
+            cat twoyi/apk/assets/rom.ini 2>/dev/null || true
+          } | tee out/SOURCE.txt
+          # Seluruh temuan di docs/BONGKAR-ROOTFS.md dihitung dari rootfs.7z dengan hash ini.
+          # Beda hash = rilis baru; bukan galat, tetapi angka lama perlu dicek ulang.
+          NOW=$(sha256sum twoyi/rootfs.7z | cut -d' ' -f1)
+          if [ "$NOW" = "$KNOWN_SHA256" ]; then echo "hash: SAMA dengan rootfs yang dianalisis (1.0.0-20220321182552)" | tee -a out/SOURCE.txt
+          else echo "::warning::hash rootfs.7z BEDA dari yang dianalisis ($KNOWN_SHA256)"; echo "hash: BEDA dari referensi" | tee -a out/SOURCE.txt; fi
+
+      - name: 2. Simpan salinan sendiri (release rootfs-mirror)
+        if: env.MIRROR == 'true' && env.SRC_KIND != 'mirror'
+        run: |
+          gh release view rootfs-mirror >/dev/null 2>&1 || \
+            gh release create rootfs-mirror --title "rootfs mirror" \
+              --notes "Salinan rootfs.7z referensi untuk dipelajari. Dibuat oleh workflow rootfs-extract."
+          gh release upload rootfs-mirror twoyi/rootfs.7z --clobber
+          [ -f twoyi/source.apk ] && gh release upload rootfs-mirror twoyi/source.apk --clobber || true
+          echo "Mirror tersimpan: $(gh release view rootfs-mirror --json url -q .url)"
+
+      - name: 3. Ekstrak rootfs.7z
+        run: |
+          mkdir -p twoyi/rootfs
+          S7=$(command -v 7zz || command -v 7z || command -v 7za)
+          # -snld: 7-Zip >= 25 menolak symlink relatif berisi ".." (rootfs/sbin/ueventd -> ../init)
+          # sebagai "Dangerous link". Itu symlink sah di rootfs Android, jadi diizinkan.
+          # Kode keluar 1 = peringatan saja; hanya >=2 yang dianggap gagal.
+          rc=0
+          "$S7" x -y -snld -otwoyi/rootfs twoyi/rootfs.7z > twoyi/7z.log 2>&1 || rc=$?
+          if [ "$rc" -ge 2 ]; then tail -20 twoyi/7z.log; exit "$rc"; fi
+          if [ "$rc" -eq 1 ]; then echo "::warning::7z kode 1 (peringatan), lihat twoyi/7z.log"; grep -E 'ERROR|WARNING' twoyi/7z.log | head -20 || true; fi
+          test -d twoyi/rootfs/rootfs/system -o -d twoyi/rootfs/system || { echo "rootfs kosong/tak lengkap"; ls -la twoyi/rootfs; exit 1; }
+          echo "symlink dibongkar: $(find twoyi/rootfs -type l | wc -l)"
+          du -sh twoyi/rootfs
+
+      - name: 3b. Symlink setia arsip (pulihkan hasil tulis-ulang 7-Zip)
+        run: |
+          # 7-Zip dengan -snld mengubah symlink absolut "/sbin/charger" menjadi "<folder -o>/sbin/charger":
+          # menunjuk path runner dan dangling. Lihat docs/BONGKAR-ROOTFS.md bagian 6.
+          S7=$(command -v 7zz || command -v 7z || command -v 7za)
+          R=twoyi/rootfs/rootfs; [ -d "$R/system" ] || R=twoyi/rootfs
+          "$S7" l -slt twoyi/rootfs.7z > out/archive-listing.txt 2>&1 || true
+          python3 translate-path/symlink_audit.py "$R" out/archive-listing.txt > out/symlink-audit-before.md || true
+          rc=0
+          python3 scripts/fix_symlinks.py twoyi/rootfs "$R" --tsv out/symlink-fix.tsv --strict > out/symlink-fix.log 2>&1 || rc=$?
+          cat out/symlink-fix.log
+          [ "$rc" -eq 0 ] || echo "::warning::masih ada symlink yang menunjuk path runner, lihat out/symlink-fix.log"
+          python3 translate-path/symlink_audit.py "$R" out/archive-listing.txt > out/symlink-audit-after.md || true
+          head -8 out/symlink-audit-before.md out/symlink-audit-after.md
+
+      - name: 4. Peta isi (manifest penuh) dan laporan dasar
+        run: |
+          R=twoyi/rootfs/rootfs; [ -d "$R/system" ] || R=twoyi/rootfs
+          echo "ROOTFS=$R" >> "$GITHUB_ENV"
+          # jenis, mode, ukuran, path, target symlink: seluruh isi rootfs dalam satu berkas
+          (cd "$R" && find . -printf '%y\t%m\t%s\t%p\t%l\n' | sort -t$'\t' -k4) | zstd -q -19 -o out/manifest.tsv.zst
+          python3 scripts/twoyi_dissect.py "$R" --out out/report.md --keep out/keep
+          cat out/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 5. Penanda loader (biner guest mana yang dipatch)
+        run: |
+          mkdir -p out/loader
+          python3 scripts/twoyi_loader_probe.py "$ROOTFS" Twoyi | tee out/loader/guest-elf-scan.txt | head -40
+          # daftar biner bertanda TYLOADER = daftar kerja minimum bila kita membangun OS sendiri
+          grep -rl --binary-files=binary -a 'TYLOADER' "$ROOTFS" 2>/dev/null | sed "s|^$ROOTFS/||" | sort > out/loader/PATCHED-BINARIES.txt || true
+          echo "biner bertanda TYLOADER:"; cat out/loader/PATCHED-BINARIES.txt
+
+      - name: 6. Biner mesin (loader, renderer) dan libc/linker/init
+        if: env.DEEP == 'true'
+        run: |
+          mkdir -p out/bin out/loader/libc
+          OD=$(command -v aarch64-linux-gnu-objdump || command -v llvm-objdump || echo objdump)
+          RE=$(command -v aarch64-linux-gnu-readelf || echo readelf)
+          for abi in $(ls twoyi/apk/lib 2>/dev/null); do
+            for f in twoyi/apk/lib/$abi/*.so; do
+              n=$(basename "$f"); [ "$n" = "libadb.so" ] && continue   # adb Termux, bukan bagian boot
+              {
+                echo "=== $f ($(stat -c %s "$f") byte)"; file "$f" | cut -c1-200
+                echo "--- NEEDED/SONAME"; $RE -d "$f" 2>/dev/null | grep -E 'NEEDED|SONAME'
+                echo "--- simbol diekspor"; $RE -Ws --dyn-syms "$f" 2>/dev/null | awk '$7!="UND" && $4=="FUNC"{print $8}' | sort -u | head -120
+                echo "--- syscall/loader yang diimpor"; $RE -Ws --dyn-syms "$f" 2>/dev/null | awk '$7=="UND"{print $8}' | grep -E '^(ptrace|prctl|seccomp|chroot|mount|unshare|clone|execve|fork|dlopen|mmap|syscall|socket|bind|ioctl|pivot_root|setns)' | sort -u
+                echo "--- string kunci"; strings -n 6 "$f" | grep -E '^/(system|dev|proc|data|sys|vendor)/|rootfs|TYLOADER|linker|binder|ashmem|goldfish|qemu|chroot|zygote|egl|gles' | sort -u | head -120
+              } > "out/bin/$abi-$n.txt" 2>&1 || true
+            done
+          done
+          L=twoyi/apk/lib/arm64-v8a
+          if [ -f $L/libloader.so ]; then
+            cp $L/libloader.so $L/libtwoyi.so out/loader/ 2>/dev/null || true
+            { $RE -lW $L/libloader.so; $RE -dW $L/libloader.so; $RE -rW $L/libloader.so; $OD -s -j .rodata $L/libloader.so; } > out/loader/libloader.info.txt 2>&1 || true
+            $OD -d -j .plt -j .text $L/libloader.so > out/loader/libloader.disasm.txt 2>&1 || true
+          fi
+          for f in init system/bin/linker64 system/lib64/libc.so; do
+            [ -f "$ROOTFS/$f" ] || continue
+            cp "$ROOTFS/$f" "out/loader/rootfs-$(basename $f)"
+            { file "$ROOTFS/$f" | cut -c1-220; $RE -lW "$ROOTFS/$f" | head -40; $RE -dW "$ROOTFS/$f" | head -40
+              strings -n 5 "$ROOTFS/$f" | grep -E 'TYLOADER|io\.twoyi|/data/data|LD_|rootfs|chroot|proc/self|translate|vbinder|vid/' | sort -u | head -120
+            } > "out/loader/$(basename $f).info.txt" 2>&1 || true
+          done
+          ls -la out/loader out/bin
+
+      - name: 7. Binder (translate_path, vbinder, vid)
+        if: env.DEEP == 'true'
+        run: |
+          mkdir -p out/binder
+          OD=$(command -v aarch64-linux-gnu-objdump || command -v llvm-objdump || ls /usr/bin/llvm-objdump-* 2>/dev/null | head -1 || true)
+          RE=$(command -v aarch64-linux-gnu-readelf || command -v readelf)
+          [ -n "$OD" ] || echo "::warning::tidak ada objdump aarch64; laporan hanya berisi xref dan .word"
+          python3 scripts/twoyi_binder_dissect.py twoyi/rootfs --out out/binder --objdump "$OD" --readelf "$RE" --full 2>&1 | tee out/binder/run.log
+          for f in system/lib64/libc.so system/bin/linker64 init system/lib64/libvbinder.so system/lib64/libvhwbinder.so system/bin/servicemanager; do
+            [ -f "$ROOTFS/$f" ] || continue
+            { echo "=== $f"; strings -a -n 4 "$ROOTFS/$f" | grep -n -i -E 'binder|/dev/|TYLOADER|socket|rootfs|io\.twoyi' | head -200; } >> out/binder/strings-binder.txt
+          done
+          grep -rIn -i -E 'vbinder|vhwbinder|vndbinder|hwbinder' "$ROOTFS" --include='*.rc' --include='*_contexts' --include='*.prop' --include='*.xml' > out/binder/text-refs.txt 2>/dev/null || true
+          du -sh out/binder
+
+      - name: 7b. Biner mentah transport binder + string penuh (format path socket vbinder ada di .rodata)
+        if: env.DEEP == 'true'
+        run: |
+          mkdir -p out/binder/raw
+          for f in system/lib64/libvbinder.so system/lib64/libvhwbinder.so system/bin/servicemanager \
+                   system/bin/hwservicemanager system/vendor/bin/vndservicemanager; do
+            [ -f "$ROOTFS/$f" ] || continue
+            n=$(echo "$f" | tr '/' '_')
+            cp "$ROOTFS/$f" "out/binder/raw/$n"
+            strings -a -n 3 "$ROOTFS/$f" > "out/binder/raw/$n.strings.txt"
+          done
+          ls -la out/binder/raw
+
+      - name: 8. Kemas pohon rootfs (opsional)
+        if: env.KEEP_TREE == 'true'
+        run: tar -C twoyi -cf - rootfs | zstd -T0 -10 -q -o out/rootfs-tree.tar.zst && ls -lh out/rootfs-tree.tar.zst
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rootfs-dissect
+          path: |
+            out
+            twoyi/7z.log
+          retention-days: 30
+
+      # rootfs.7z asli (193 MiB) sebagai artefak terpisah: cadangan kedua selain release mirror.
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('twoyi/rootfs.7z') != ''
+        with:
+          name: rootfs-7z-source
+          path: twoyi/rootfs.7z
+          retention-days: 90
+          compression-level: 0

@@ -1,0 +1,14 @@
+# hasil build & recon lokal
+dist/
+out/
+logs/
+results/
+shots/
+catalog/
+all/
+img/
+*.zip
+*.img
+*.jks
+*.keystore
+__pycache__/

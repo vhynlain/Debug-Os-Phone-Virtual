@@ -1,0 +1,119 @@
+# Recon Android 4.0 -> 15, HANYA ARM (32 & 64-bit). Target = HP ARM, bukan emulator x86.
+# Matriks dibaca dari config/roms.json. Logika ada di scripts/ (bisa dites lokal).
+name: ROM Recon 4-15 (ARM)
+
+on:
+  workflow_dispatch:
+    inputs:
+      apis:
+        description: "API dipisah koma, atau all (contoh: 19,27,30)"
+        default: "all"
+      download_images:
+        description: "Unduh + periksa image resmi Google (true/false)"
+        default: "true"
+      boot_test:
+        description: "Tes booting ARM di runner x86 (emulasi software, LAMBAT; default mati. Bukti sebenarnya = tes di HP)"
+        default: "false"
+      boot_minutes:
+        description: "Batas tunggu booting per ROM (menit). ARM tanpa KVM butuh 15-40 menit"
+        default: "30"
+
+permissions:
+  contents: read
+
+env:
+  SDK_TOOLS_URL: https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+
+jobs:
+  plan:
+    name: Plan (katalog + matriks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sumber AOSP (tag, kernel, qemu-kernel, cuttlefish)
+        run: bash scripts/aosp_refs.sh 2>&1 | tee catalog-aosp.log; mkdir -p catalog && mv catalog-aosp.log catalog/00-aosp-sources.log
+      - name: Katalog semua image resmi Google
+        run: python3 scripts/google_catalog.py 2>&1 | tee catalog/01-google-catalog.log
+      - name: Susun matriks (aturan 32/64-bit dipaksa + divalidasi)
+        id: m
+        env:
+          APIS: ${{ inputs.apis }}
+        run: python3 scripts/gen_matrix.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catalog
+          path: catalog
+          retention-days: 30
+
+  probe:
+    name: "A${{ matrix.api }} ${{ matrix.abi }}"
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      API: ${{ matrix.api }}
+      ABI: ${{ matrix.abi }}
+      NAME: ${{ matrix.name }}
+      BITS: ${{ matrix.bits }}
+      BOOT_MIN: ${{ inputs.boot_minutes || '30' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: catalog
+          path: catalog
+      - name: 1. Kemampuan runner
+        continue-on-error: true
+        run: bash scripts/runner_info.sh
+      - name: 2. Sumber AOSP + kebutuhan build + image resmi
+        continue-on-error: true
+        run: python3 scripts/probe_rom.py 2>&1 | tee logs/10-aosp.log
+      - name: 3. Unduh + periksa image resmi
+        if: env.IMG_FOUND == '1' && inputs.download_images == 'true'
+        continue-on-error: true
+        run: bash scripts/inspect_image.sh
+      - name: 4. Tes booting di Android Emulator
+        if: env.IMG_FOUND == '1' && inputs.boot_test == 'true'
+        continue-on-error: true
+        run: bash scripts/boot_test.sh
+      - name: 5. Finalisasi hasil
+        if: always()
+        run: python3 scripts/finalize.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rom-api${{ matrix.api }}-${{ matrix.abi }}
+          path: |
+            logs
+            results
+            shots
+          retention-days: 30
+
+  report:
+    name: Laporan gabungan
+    needs: probe
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rom-*
+          path: all
+      - uses: actions/download-artifact@v4
+        with:
+          name: catalog
+          path: all/catalog
+      - run: python3 scripts/make_report.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ALL-LOGS
+          path: all
+          retention-days: 60

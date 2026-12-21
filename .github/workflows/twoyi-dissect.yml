@@ -1,0 +1,174 @@
+# Bongkar rootfs Twoyi (hanya sebagai REFERENSI untuk dipelajari) dan bandingkan dengan ROM buatan kita (API 27 arm64).
+# Tidak ada kode Twoyi yang masuk ke produk: hasilnya hanya laporan teks + berkas rc/prop kecil.
+name: Twoyi Dissect (referensi)
+
+on:
+  workflow_dispatch:
+    inputs:
+      api:
+        description: "API ROM kita yang dibandingkan"
+        default: "27"
+      abi:
+        description: "ABI ROM kita"
+        default: "arm64-v8a"
+      full_disasm:
+        description: "Simpan disassembly PENUH (xz) libc, linker64, init, libvbinder, dst. (bongkar semuanya)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  dissect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      API: ${{ inputs.api }}
+      ABI: ${{ inputs.abi }}
+      FULL_DISASM: ${{ inputs.full_disasm }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Alat bantu
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q zstd cpio e2fsprogs erofs-utils binutils unzip
+          sudo apt-get install -y -q binutils-aarch64-linux-gnu || true
+          sudo apt-get install -y -q llvm || true   # cadangan: llvm-objdump bisa membaca aarch64
+          sudo apt-get install -y -q unyaffs || true
+          sudo apt-get install -y -q 7zip || sudo apt-get install -y -q p7zip-full
+      - name: 1. ROM buatan kita (unduh image Google, bongkar)
+        run: |
+          mkdir -p catalog
+          python3 scripts/google_catalog.py 2>&1 | tee catalog/01-google-catalog.log
+          python3 scripts/rom_pack.py
+      - name: 2. Unduh APK Twoyi resmi, ambil rootfs
+        run: |
+          mkdir -p twoyi/apk twoyi/rootfs
+          gh release download -R twoyi/twoyi --pattern '*.apk' -D twoyi
+          ls -la twoyi
+          APK=$(ls twoyi/*.apk | head -1)
+          unzip -l "$APK" | grep -E 'rootfs|assets/' | head -20
+          unzip -o -q "$APK" 'assets/*' 'lib/*' -d twoyi/apk
+          S7=$(command -v 7zz || command -v 7z || command -v 7za)
+          # -snld: 7-Zip >= 25 menolak symlink relatif berisi ".." (rootfs/sbin/ueventd -> ../init,
+          # system/bin/su -> ../xbin/su) sebagai "Dangerous link". Itu symlink sah di rootfs Android,
+          # jadi izinkan. Kode keluar 1 = peringatan saja; hanya >=2 yang dianggap gagal.
+          rc=0
+          "$S7" x -y -snld -otwoyi/rootfs twoyi/apk/assets/rootfs.7z > twoyi/7z.log 2>&1 || rc=$?
+          if [ "$rc" -ge 2 ]; then tail -20 twoyi/7z.log; exit "$rc"; fi
+          if [ "$rc" -eq 1 ]; then echo "::warning::7z kode 1 (peringatan), lihat twoyi/7z.log"; grep -E 'ERROR|WARNING' twoyi/7z.log | head -20 || true; fi
+          # pastikan hasilnya benar-benar terisi
+          test -d twoyi/rootfs/rootfs/system -o -d twoyi/rootfs/system || { echo "rootfs kosong/tak lengkap"; ls -la twoyi/rootfs; exit 1; }
+          echo "symlink dibongkar:"; find twoyi/rootfs -type l | wc -l
+          du -sh twoyi/rootfs
+      - name: 3. Bongkar dan bandingkan
+        run: |
+          mkdir -p out
+          python3 scripts/twoyi_dissect.py twoyi/rootfs --ours work/rootfs --out out/report.md --keep out/keep
+      - name: "4. Biner mesin Twoyi (loader, renderer), apa yang dibutuhkan dan dirujuk"
+        run: |
+          mkdir -p out/bin
+          # libadb.so = adb bawaan Termux (statis, ribuan string sampah) -> dilewati, bukan bagian boot.
+          for abi in $(ls twoyi/apk/lib 2>/dev/null); do
+            for f in twoyi/apk/lib/$abi/*.so; do
+              n=$(basename "$f"); [ "$n" = "libadb.so" ] && continue
+              o="out/bin/$abi-$n.txt"
+              {
+                echo "=== $f ($(stat -c %s "$f") byte)"; file "$f" | cut -c1-200
+                echo "--- header ELF"; readelf -h "$f" 2>/dev/null | grep -E 'Class|Machine|Type|Entry'
+                echo "--- NEEDED/SONAME"; readelf -d "$f" 2>/dev/null | grep -E 'NEEDED|SONAME'
+                echo "--- simbol diekspor (JNI/entry)"; readelf -Ws --dyn-syms "$f" 2>/dev/null | awk '$7!="UND" && $4=="FUNC"{print $8}' | grep -E 'JNI|Java_|main|start|init|load|exec|fork' | sort -u | head -80
+                echo "--- simbol diimpor penting"; readelf -Ws --dyn-syms "$f" 2>/dev/null | awk '$7=="UND"{print $8}' | grep -E '^(ptrace|prctl|seccomp|chroot|mount|unshare|clone|execve|fork|dlopen|mmap|syscall|socket|bind|ioctl|pivot_root|setns)' | sort -u
+                echo "--- string kunci"; strings -n 6 "$f" | grep -E '^/(system|dev|proc|data|sys|vendor)/|rootfs|TYLOADER|linker|binder|ashmem|goldfish|qemu|ptrace|seccomp|chroot|namespace|init|zygote|surface|egl|gles|renderer' | sort -u | head -120
+              } > "$o" 2>&1 || true
+            done
+          done
+          { echo "=== lib per ABI"; for d in twoyi/apk/lib/*; do echo "$d: $(ls $d | tr '\n' ' ')"; done; } > out/binaries.txt
+          cat twoyi/apk/assets/rom.ini >> out/binaries.txt 2>/dev/null || true
+          cat out/binaries.txt; ls -la out/bin
+      - name: "5. Bongkar loader dan init (bukti cara menjalankan /init tanpa root)"
+        run: |
+          mkdir -p out/loader
+          R=twoyi/rootfs/rootfs; [ -d "$R/system" ] || R=twoyi/rootfs
+          OD=$(command -v aarch64-linux-gnu-objdump || command -v llvm-objdump || echo objdump)
+          RE=$(command -v aarch64-linux-gnu-readelf || echo readelf)
+          echo "objdump=$OD readelf=$RE rootfs=$R"
+          L=twoyi/apk/lib/arm64-v8a
+          # biner mentah (kecil) supaya bisa dianalisis lebih lanjut di luar CI
+          cp $L/libloader.so $L/libtwoyi.so out/loader/
+          cp "$R/init" out/loader/rootfs-init
+          cp "$R/system/bin/linker64" out/loader/rootfs-linker64 2>/dev/null || true
+          # 1) libloader: header program, simbol, relokasi, disassembly penuh, data baca-saja
+          {
+            echo "### program header"; $RE -lW $L/libloader.so
+            echo "### dynamic"; $RE -dW $L/libloader.so
+            echo "### simbol dinamis"; $RE -sW --dyn-syms $L/libloader.so
+            echo "### relokasi"; $RE -rW $L/libloader.so
+            echo "### .rodata"; $OD -s -j .rodata $L/libloader.so
+            echo "### .preinit_array/.init_array"; $OD -s -j .preinit_array -j .init_array $L/libloader.so
+          } > out/loader/libloader.info.txt 2>&1 || true
+          $OD -d -j .plt -j .text $L/libloader.so > out/loader/libloader.disasm.txt 2>&1 || true
+          # 2) init Twoyi dan linker guest: interpreter, dependensi, string terkait loader
+          for f in "$R/init" "$R/system/bin/linker64"; do
+            n=$(basename "$f")
+            {
+              echo "=== $f ($(stat -c %s "$f") byte)"; file "$f" | cut -c1-220
+              echo "--- program header"; $RE -lW "$f" 2>&1 | head -40
+              echo "--- dynamic"; $RE -dW "$f" 2>&1 | head -40
+              echo "--- string terkait"; strings -n 5 "$f" | grep -E 'TYLOADER|loader|io\.twoyi|/data/data|/system/bin/linker|LD_|rootfs|chroot|ptrace|seccomp|proc/self' | sort -u | head -80
+            } > "out/loader/$n.info.txt" 2>&1 || true
+          done
+          # 3) semua ELF guest: interpreter apa yang dipakai, dan siapa yang memuat penanda loader
+          python3 scripts/twoyi_loader_probe.py "$R" Twoyi > out/loader/guest-elf-scan.twoyi.txt 2>&1 || true
+          [ -d work/rootfs ] && python3 scripts/twoyi_loader_probe.py work/rootfs "ROM buatan kita" > out/loader/guest-elf-scan.ours.txt 2>&1 || true
+          head -30 out/loader/guest-elf-scan.twoyi.txt; ls -la out/loader
+      - name: "6. Bandingkan libc Twoyi dengan libc stok Android 8.1 (apa yang dipatch)"
+        run: |
+          mkdir -p out/loader/libc out/loader/libc/disasm
+          R=twoyi/rootfs/rootfs; [ -d "$R/system" ] || R=twoyi/rootfs
+          OD=$(command -v aarch64-linux-gnu-objdump || command -v llvm-objdump || echo objdump)
+          RE=$(command -v aarch64-linux-gnu-readelf || echo readelf)
+          T="$R/system/lib64/libc.so"; O="work/rootfs/system/lib64/libc.so"
+          ls -la "$T" "$O"
+          cp "$T" out/loader/libc/twoyi-libc.so; cp "$O" out/loader/libc/ours-libc.so
+          cp "$R/system/vendor/lib64/hw/hwcomposer.twoyi.so" out/loader/libc/ 2>/dev/null || true
+          python3 scripts/twoyi_libc_diff.py "$T" "$O" --readelf "$RE" --objdump "$OD" \
+            --disasm-dir out/loader/libc/disasm --max-disasm 40 --out out/loader/libc/libc-diff.md
+          head -60 out/loader/libc/libc-diff.md
+      - name: "7. Binder Twoyi: translate_path, vbinder, vid, siapa memanggil siapa"
+        run: |
+          mkdir -p out/binder
+          OD=$(command -v aarch64-linux-gnu-objdump || command -v llvm-objdump || ls /usr/bin/llvm-objdump-* 2>/dev/null | head -1 || true)
+          RE=$(command -v aarch64-linux-gnu-readelf || command -v readelf)
+          echo "objdump=$OD readelf=$RE"
+          [ -n "$OD" ] || echo "::warning::tidak ada objdump aarch64; laporan hanya berisi xref dan .word"
+          ARGS=""
+          [ "$FULL_DISASM" = "true" ] && ARGS="--full"
+          OURS=""; [ -d work/rootfs ] && OURS="--ours work/rootfs"
+          python3 scripts/twoyi_binder_dissect.py twoyi/rootfs $OURS --out out/binder \
+            --objdump "$OD" --readelf "$RE" $ARGS 2>&1 | tee out/binder/run.log
+          # ringkasan cepat di log job
+          sed -n 1,60p out/binder/BINDER-REPORT.md
+          du -sh out/binder; ls out/binder out/binder/disasm 2>/dev/null | head -60
+      - name: "7b. Sumber referensi: string mentah di semua libc/linker/init (tanpa decode)"
+        run: |
+          R=twoyi/rootfs/rootfs; [ -d "$R/system" ] || R=twoyi/rootfs
+          for f in system/lib64/libc.so system/bin/linker64 init system/lib64/libvbinder.so system/lib64/libvhwbinder.so \
+                   system/bin/servicemanager system/bin/hwservicemanager system/vendor/bin/vndservicemanager; do
+            [ -f "$R/$f" ] || continue
+            { echo "=== $f"; strings -a -n 4 "$R/$f" | grep -n -i -E 'binder|/dev/|vid|TYLOADER|socket|rootfs|io\.twoyi' | head -200; } >> out/binder/strings-binder.txt
+          done
+          # teks (rc, contexts) yang menyebut binder
+          grep -rIn -i -E 'vbinder|vhwbinder|vndbinder|hwbinder' "$R" --include='*.rc' --include='*_contexts' --include='*.prop' --include='*.txt' --include='*.xml' \
+            > out/binder/text-refs.txt 2>/dev/null || true
+          wc -l out/binder/strings-binder.txt out/binder/text-refs.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: twoyi-dissect
+          path: |
+            out
+            twoyi/7z.log
+          retention-days: 14

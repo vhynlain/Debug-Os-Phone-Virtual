@@ -1,0 +1,44 @@
+# Build satu ROM AOSP dari source resmi. WAJIB self-hosted runner / VPS besar:
+# butuh 100-400 GB disk, 16-32 GB RAM, Docker, git, python3, zip.
+# Label runner yang dipakai: self-hosted, linux, x64, aosp
+name: Build AOSP (self-hosted)
+
+on:
+  workflow_dispatch:
+    inputs:
+      api:
+        description: "API level (14-32), lihat config/roms.json"
+        required: true
+      abi:
+        description: "armeabi-v7a | arm64-v8a | x86 | x86_64"
+        required: true
+      tag:
+        description: "Tag AOSP (kosong = tag terbaru yang cocok)"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: [self-hosted, linux, x64, aosp]
+    timeout-minutes: 2880
+    env:
+      API: ${{ inputs.api }}
+      ABI: ${{ inputs.abi }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tentukan tag, target, base Docker (aturan 32/64-bit ikut divalidasi)
+        run: python3 scripts/resolve_build.py
+      - name: Build
+        run: bash scripts/build_aosp.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ env.OUT_NAME }}
+          path: |
+            dist/*.zip
+            dist/*.sha256
+            logs
+          retention-days: 30

@@ -1,0 +1,137 @@
+# Unduh image resmi Google -> bongkar -> optimasi -> kemas satu berkas per ROM (+ index.json).
+# Runner GitHub biasa cukup (tidak build AOSP). Logika ada di scripts/rom_pack.py (dites di tests/).
+# Hasil default hanya jadi Artifact (privat). Terbitkan ke Release hanya bila publish=true.
+name: ROM Fetch + Pack
+
+on:
+  workflow_dispatch:
+    inputs:
+      apis:
+        description: "API dipisah koma (mulai dari satu: 27). Boleh all."
+        default: "27"
+      abis:
+        description: "Batasi ABI: arm64-v8a, armeabi-v7a, atau all"
+        default: "arm64-v8a"
+      publish:
+        description: "Terbitkan ke GitHub Release 'roms' (true/false). Cek lisensi image Google dulu."
+        default: "false"
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Katalog image resmi Google
+        run: mkdir -p catalog && python3 scripts/google_catalog.py 2>&1 | tee catalog/01-google-catalog.log
+      - name: Susun matriks
+        id: m
+        run: |
+          python3 scripts/gen_matrix.py
+          python3 - <<'PY'
+          import json, os
+          want = os.environ.get("ABIS", "all")
+          inc = json.load(open("catalog/plan.json"))
+          if want != "all": inc = [x for x in inc if x["abi"] == want]
+          if not inc: raise SystemExit("Matriks kosong setelah filter abis")
+          open(os.environ["GITHUB_OUTPUT"], "a").write("matrix=" + json.dumps({"include": inc}) + "\n")
+          PY
+        env:
+          APIS: ${{ inputs.apis }}
+          ABIS: ${{ inputs.abis }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catalog
+          path: catalog
+          retention-days: 7
+
+  pack:
+    name: "A${{ matrix.api }} ${{ matrix.abi }}"
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      API: ${{ matrix.api }}
+      ABI: ${{ matrix.abi }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: catalog
+          path: catalog
+      - name: Alat bantu
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q zstd cpio e2fsprogs erofs-utils
+          sudo apt-get install -y -q unyaffs || echo "unyaffs tidak ada di apt (Android 4.0 akan dilaporkan gagal dengan diagnostik)"
+      - name: Unduh, bongkar, optimasi, kemas
+        shell: bash
+        run: |
+          mkdir -p dist
+          python3 scripts/rom_pack.py 2>&1 | tee dist/log.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pack-api${{ matrix.api }}-${{ matrix.abi }}
+          path: dist
+          retention-days: 7
+
+  publish:
+    needs: pack
+    if: ${{ inputs.publish == 'true' && !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pack-*
+          path: dist
+          merge-multiple: true
+      - name: Buat index.json (manifest rilis lama ikut dibawa)
+        run: |
+          mkdir -p old && gh release download roms -p '*.json' -D old 2>/dev/null || true
+          for f in old/*.json; do [ -e "$f" ] && [ "$(basename $f)" != index.json ] && cp -n "$f" dist/; done
+          python3 scripts/make_index.py dist "https://github.com/${{ github.repository }}/releases/download/roms" > index.json
+          cat index.json | head -40
+      - name: Terbitkan ke Release 'roms'
+        run: |
+          gh release view roms >/dev/null 2>&1 || gh release create roms --title "ROM packs" --notes "Dibuat oleh workflow ROM Fetch + Pack. APK membaca index.json."
+          gh release upload roms dist/*.tar.* dist/*.json index.json --clobber
+
+  report:
+    name: Laporan gabungan (satu zip)
+    needs: [plan, pack]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: catalog
+          path: catalog
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pack-*
+          path: all
+      - name: Susun SUMMARY.md
+        run: |
+          python3 scripts/make_pack_report.py all catalog/plan.json report | tee -a "$GITHUB_STEP_SUMMARY" > /dev/null
+          head -30 report/SUMMARY.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ALL-PACKS-REPORT
+          path: report
+          retention-days: 30

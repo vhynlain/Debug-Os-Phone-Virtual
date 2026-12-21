@@ -1,0 +1,17 @@
+name: Selftest
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit test (aturan 32/64-bit, parser katalog, laporan)
+        run: python3 -m unittest discover -s tests -v
+      - name: Sintaks skrip
+        run: |
+          for f in scripts/*.sh; do bash -n "$f"; done
+          python3 -m py_compile scripts/*.py

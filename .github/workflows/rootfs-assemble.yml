@@ -1,0 +1,143 @@
+# Rakit paket rootfs: system/vendor image resmi Google + biner mesin Twoyi (donor) -> .tar.gz + .json
+# yang bisa langsung diimpor di Virtual-Phone ("Import ROM pack": pilih .json dan .tar.gz bersamaan).
+# Logika ada di scripts/assemble_rootfs.py. Workflow hanya menyiapkan donor, base, lalu memanggilnya.
+#
+# Sumber donor (berurutan, berhenti di yang pertama berhasil):
+#   1. input source_url            : URL langsung ke APK Twoyi atau rootfs.7z
+#   2. release rootfs-mirror repo ini (dibuat workflow Rootfs Extract)
+#   3. release twoyi/twoyi          : APK resmi
+#
+# Hasil jadi Artifact dan (default) Release 'roms' di repo ini. Isinya memuat biner Twoyi (MPL-2.0) dan image Google:
+# aman untuk repo PRIVAT; di repo publik set publish=false dan cek lisensi dulu.
+name: Rootfs Assemble (Google image + mesin Twoyi)
+
+on:
+  workflow_dispatch:
+    inputs:
+      api:
+        description: "API image Google sebagai base (mulai dari 27: versinya sama dengan Twoyi 8.1)"
+        default: "27"
+      abi:
+        description: "ABI base"
+        default: "arm64-v8a"
+      boot:
+        description: "twoyi = berkas tingkat atas (rc, prop, sepolicy) dari Twoyi; google = tetap milik Google"
+        default: "twoyi"
+        type: choice
+        options: [twoyi, google]
+      source_url:
+        description: "(opsional) URL langsung ke APK Twoyi atau rootfs.7z"
+        default: ""
+      publish:
+        description: "Terbitkan ke Release 'roms' (true/false). Repo PUBLIK = cek lisensi Twoyi (MPL-2.0) dan image Google dulu."
+        default: "true"
+
+permissions:
+  contents: write
+
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      API: ${{ inputs.api }}
+      ABI: ${{ inputs.abi }}
+      BOOT: ${{ inputs.boot }}
+      SOURCE_URL: ${{ inputs.source_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Alat bantu
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q cpio e2fsprogs erofs-utils unzip file xxd xz-utils
+          sudo apt-get install -y -q binutils-aarch64-linux-gnu || true
+          sudo apt-get install -y -q llvm || true
+          sudo apt-get install -y -q unyaffs || true
+          sudo apt-get install -y -q 7zip || sudo apt-get install -y -q p7zip-full
+
+      - name: 1. Donor, ambil rootfs.7z Twoyi
+        run: |
+          set -u
+          mkdir -p src twoyi/rootfs
+          GOT=""
+          if [ -n "$SOURCE_URL" ]; then
+            curl -fL --retry 3 --retry-delay 5 -o src/download "$SOURCE_URL" && GOT=url || echo "::warning::source_url gagal"
+          fi
+          if [ -z "$GOT" ]; then
+            gh release download rootfs-mirror -R "$GITHUB_REPOSITORY" --pattern 'rootfs.7z' -D src && GOT=mirror || echo "::warning::mirror belum ada"
+          fi
+          if [ -z "$GOT" ]; then
+            gh release download -R twoyi/twoyi --pattern '*.apk' -D src && GOT=twoyi || echo "::warning::twoyi/twoyi tidak bisa diunduh"
+          fi
+          [ -n "$GOT" ] || { echo "::error::Semua sumber donor gagal. Beri source_url atau jalankan Rootfs Extract dengan mirror=true."; exit 1; }
+          echo "sumber donor: $GOT"
+          F=$(ls -S src/* | head -1)
+          MAGIC=$(head -c 6 "$F" | xxd -p)
+          case "$MAGIC" in
+            377abcaf271c*) cp "$F" twoyi/rootfs.7z ;;
+            504b*)         unzip -o -q "$F" 'assets/rootfs.7z' -d twoyi/apk
+                           test -f twoyi/apk/assets/rootfs.7z || { echo "::error::assets/rootfs.7z tidak ada di APK"; exit 1; }
+                           cp twoyi/apk/assets/rootfs.7z twoyi/rootfs.7z ;;
+            *)             echo "::error::format donor tidak dikenali (magic=$MAGIC)"; exit 1 ;;
+          esac
+          sha256sum twoyi/rootfs.7z
+          S7=$(command -v 7zz || command -v 7z || command -v 7za)
+          # -snld: 7-Zip >= 25 menolak symlink relatif berisi ".." sebagai "Dangerous link"; di rootfs Android itu sah.
+          rc=0
+          "$S7" x -y -snld -otwoyi/rootfs twoyi/rootfs.7z > twoyi/7z.log 2>&1 || rc=$?
+          if [ "$rc" -ge 2 ]; then tail -20 twoyi/7z.log; exit "$rc"; fi
+          R=twoyi/rootfs/rootfs; [ -d "$R/system" ] || R=twoyi/rootfs
+          test -f "$R/init" || { echo "::error::donor tidak punya /init"; ls -la twoyi/rootfs; exit 1; }
+          echo "DONOR=$R" >> "$GITHUB_ENV"
+          # 7-Zip menulis ulang symlink absolut menjadi path runner; kembalikan ke bentuk aslinya.
+          python3 scripts/fix_symlinks.py twoyi/rootfs "$R" --strict || echo "::warning::masih ada symlink menunjuk path runner"
+          du -sh "$R"
+
+      - name: 2. Rakit (base Google + timpa biner Twoyi) dan kemas .tar.gz
+        run: |
+          mkdir -p catalog dist
+          python3 scripts/google_catalog.py 2>&1 | tee catalog/01-google-catalog.log
+          python3 scripts/assemble_rootfs.py --api "$API" --abi "$ABI" --donor "$DONOR" --boot "$BOOT" \
+            --catalog catalog/catalog.json --work work --dist dist 2>&1 | tee dist/log.txt
+          ls -la dist
+          {
+            echo "### Rootfs Assemble API $API $ABI (boot=$BOOT)"
+            grep -E '^## |^OK|PERINGATAN' dist/log.txt || true
+            echo '```'
+            cat dist/*-CHECK.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rootfs-pack-api${{ inputs.api }}-${{ inputs.abi }}-${{ inputs.boot }}
+          path: dist
+          retention-days: 14
+          compression-level: 0
+
+      # Artifact kecil (beberapa KB): .json pasangan paket ini + hasil cek. Tidak ada masalah CRC seperti zip besar.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: info-api${{ inputs.api }}-${{ inputs.abi }}
+          path: |
+            dist/*.json
+            dist/*-CHECK.txt
+            dist/*-OVERLAY.tsv
+            dist/*-DIFF.tsv
+            dist/*-STRINGS-DIFF.txt
+            dist/*-SECCOMP-PROBE.txt
+            dist/log.txt
+          retention-days: 14
+
+      - name: 3. Terbitkan ke Release 'roms' (hanya bila publish=true)
+        if: ${{ inputs.publish == 'true' }}
+        run: |
+          gh release view roms >/dev/null 2>&1 || gh release create roms --title "ROM packs" --notes "Dibuat oleh workflow Rootfs Assemble. Impor di app: pilih .json dan .tar.gz bersamaan."
+          gh release upload roms dist/*.tar.gz dist/*.json dist/*-CHECK.txt dist/*-OVERLAY.tsv dist/*-DIFF.tsv dist/*-STRINGS-DIFF.txt dist/*-SECCOMP-PROBE.txt --clobber
+          echo "Isi release roms sekarang:"
+          gh release view roms --json assets -q '.assets[] | "\(.name)  \(.size) byte"' | tee /tmp/assets.txt
+          { echo '### Isi release roms'; echo '```'; cat /tmp/assets.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

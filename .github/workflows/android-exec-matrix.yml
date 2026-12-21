@@ -1,0 +1,156 @@
+# Menjawab pertanyaan "apakah pendekatan rootfs-di-folder-data + loader masih jalan di Android 5 sampai 15?"
+# Cara: APK uji (binder-probe/) dibangun per targetSdk, dipasang di emulator tiap versi API, lalu
+# dijalankan otomatis (Uji 1-5). Hasil: MATRIX.md yang membandingkan exec langsung vs lewat linker,
+# seccomp, RWX/memfd, socket unix, dan binder mentah.
+#
+# PERSIAPAN (pilih satu): (a) biarkan input probe_repo terisi, app uji diambil otomatis dari repo itu
+# (harus publik); atau (b) kosongkan probe_repo dan salin isi app uji (app/, build.gradle.kts,
+# settings.gradle.kts, gradle.properties) ke folder `binder-probe/` di repo ini. Workflow menempelkan Uji 5 + autorun lewat
+# scripts/patch_probe_matrix.py (sumber app asli tidak perlu diubah tangan).
+#
+# BATAS: emulator x86_64 GitHub, bukan HP arm64 nyata. SELinux dan seccomp AOSP berlaku, kernel HP tidak.
+# Tidak ada pengganti uji di HP asli untuk vendor yang menambah aturan sendiri.
+name: Android Exec Matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      apis:
+        description: "Daftar API emulator (koma). Maks 60 kombinasi dengan targetSdk."
+        default: "24,27,28,29,30,33,34"
+      tsdks:
+        description: "targetSdk app uji (koma). 27 = domain lama, 28/29 = batas W^X, 34 = modern"
+        default: "27,28,34"
+      probe_dir:
+        description: "Folder app uji di repo ini"
+        default: "binder-probe"
+      probe_repo:
+        description: "Repo app uji (owner/nama) yang diambil otomatis ke probe_dir. Kosongkan bila folder sudah ada di repo ini."
+        default: "developervhynlain/Test-os"
+      probe_ref:
+        description: "Branch/tag repo app uji (kosong = default branch)"
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  PROBE_DIR: ${{ inputs.probe_dir }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.p.outputs.matrix }}
+      tsdks: ${{ steps.p.outputs.tsdks }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ambil app uji dari ${{ inputs.probe_repo }}
+        if: ${{ inputs.probe_repo != '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.probe_repo }}
+          ref: ${{ inputs.probe_ref }}
+          path: ${{ inputs.probe_dir }}
+      - id: p
+        run: |
+          test -f "$PROBE_DIR/app/build.gradle.kts" || { echo "::error::$PROBE_DIR/app/build.gradle.kts tidak ada. Isi input probe_repo dengan repo app uji (owner/nama, harus publik), atau salin app uji ke folder $PROBE_DIR/ di repo ini."; exit 1; }
+          python3 scripts/android_matrix_report.py plan "${{ inputs.apis }}" "${{ inputs.tsdks }}" | tee -a "$GITHUB_OUTPUT"
+      - name: Tes unit skrip matriks
+        run: python3 -m unittest tests.test_android_matrix_report -v
+
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tsdk: ${{ fromJSON(needs.plan.outputs.tsdks) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ambil app uji dari ${{ inputs.probe_repo }}
+        if: ${{ inputs.probe_repo != '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.probe_repo }}
+          ref: ${{ inputs.probe_ref }}
+          path: ${{ inputs.probe_dir }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Pasang NDK dan CMake
+        run: |
+          SDKM="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "ndk;26.1.10909125" "cmake;3.22.1"
+      - name: Tempel Uji 5, autorun, ABI x86_64
+        run: python3 scripts/patch_probe_matrix.py "$PROBE_DIR"
+      - name: Build APK debug (targetSdk ${{ matrix.tsdk }})
+        working-directory: ${{ env.PROBE_DIR }}
+        run: gradle assembleDebug -PtestTargetSdk=${{ matrix.tsdk }} --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-t${{ matrix.tsdk }}
+          path: ${{ env.PROBE_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  emulate:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk-t${{ matrix.tsdk }}
+          path: apk
+      - name: Aktifkan KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Tentukan berkas APK
+        run: echo "APK=$(ls apk/*.apk | head -1)" >> "$GITHUB_ENV"
+      - name: Emulator API ${{ matrix.api }} + uji (targetSdk ${{ matrix.tsdk }})
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: default
+          emulator-boot-timeout: 900
+          disable-animations: true
+          script: bash scripts/android_matrix_run.sh ${{ env.APK }} com.vhynlain.bindertest.t${{ matrix.tsdk }} ${{ matrix.api }} ${{ matrix.tsdk }} out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: matrix-${{ matrix.api }}-${{ matrix.tsdk }}
+          path: out
+          if-no-files-found: warn
+
+  report:
+    needs: [plan, emulate]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: matrix-*
+          path: collected
+      - name: Susun MATRIX.md
+        run: |
+          mkdir -p all
+          python3 scripts/android_matrix_report.py report collected all/MATRIX.md | tee -a "$GITHUB_STEP_SUMMARY"
+          cp -r collected all/raw
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ANDROID-MATRIX
+          path: all
+          retention-days: 30

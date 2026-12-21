@@ -1,0 +1,561 @@
+{
+ "_comment": "Sumber data tunggal. Hanya ABI ARM (target: HP ARM, bukan emulator x86). Nilai build adalah PERKIRAAN dari dokumentasi AOSP (verified=false) sampai dibuktikan oleh build nyata.",
+ "policy": {
+  "no_64bit_below_api": 21,
+  "max_32bit_api": 30,
+  "allowed_abis": [
+   "armeabi-v7a",
+   "arm64-v8a"
+  ],
+  "note": "Hanya ARM. Android 4.x hanya 32-bit (64-bit baru ada di 5.0). Android 12+ wajib 64-bit. x86/x86_64 sengaja dihapus (target = HP ARM)."
+ },
+ "roms": [
+  {
+   "api": 14,
+   "android": "4.0",
+   "codename": "Ice Cream Sandwich",
+   "name": "4.0 Ice Cream Sandwich",
+   "aosp_tag_globs": [
+    "android-4.0.1_r*",
+    "android-4.0.2_r*"
+   ],
+   "abis": [
+    "armeabi-v7a"
+   ],
+   "lunch_guess": {
+    "armeabi-v7a": "full-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:12.04",
+    "jdk_pkg": "openjdk-6-jdk",
+    "java": "JDK 6",
+    "python": "Python 2",
+    "host": "Ubuntu 12.04/14.04 (Docker)",
+    "disk_gb": 100,
+    "ram_gb": 16,
+    "verified": false
+   }
+  },
+  {
+   "api": 15,
+   "android": "4.0.3-4.0.4",
+   "codename": "Ice Cream Sandwich",
+   "name": "4.0.3-4.0.4 Ice Cream Sandwich",
+   "aosp_tag_globs": [
+    "android-4.0.3_r*",
+    "android-4.0.4_r*"
+   ],
+   "abis": [
+    "armeabi-v7a"
+   ],
+   "lunch_guess": {
+    "armeabi-v7a": "full-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:12.04",
+    "jdk_pkg": "openjdk-6-jdk",
+    "java": "JDK 6",
+    "python": "Python 2",
+    "host": "Ubuntu 12.04/14.04 (Docker)",
+    "disk_gb": 100,
+    "ram_gb": 16,
+    "verified": false
+   }
+  },
+  {
+   "api": 16,
+   "android": "4.1",
+   "codename": "Jelly Bean",
+   "name": "4.1 Jelly Bean",
+   "aosp_tag_globs": [
+    "android-4.1.*"
+   ],
+   "abis": [
+    "armeabi-v7a"
+   ],
+   "lunch_guess": {
+    "armeabi-v7a": "full-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:12.04",
+    "jdk_pkg": "openjdk-6-jdk",
+    "java": "JDK 6",
+    "python": "Python 2",
+    "host": "Ubuntu 12.04/14.04 (Docker)",
+    "disk_gb": 100,
+    "ram_gb": 16,
+    "verified": false
+   }
+  },
+  {
+   "api": 17,
+   "android": "4.2",
+   "codename": "Jelly Bean",
+   "name": "4.2 Jelly Bean",
+   "aosp_tag_globs": [
+    "android-4.2*"
+   ],
+   "abis": [
+    "armeabi-v7a"
+   ],
+   "lunch_guess": {
+    "armeabi-v7a": "full-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:12.04",
+    "jdk_pkg": "openjdk-6-jdk",
+    "java": "JDK 6",
+    "python": "Python 2",
+    "host": "Ubuntu 12.04/14.04 (Docker)",
+    "disk_gb": 100,
+    "ram_gb": 16,
+    "verified": false
+   }
+  },
+  {
+   "api": 18,
+   "android": "4.3",
+   "codename": "Jelly Bean",
+   "name": "4.3 Jelly Bean",
+   "aosp_tag_globs": [
+    "android-4.3*"
+   ],
+   "abis": [
+    "armeabi-v7a"
+   ],
+   "lunch_guess": {
+    "armeabi-v7a": "full-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:12.04",
+    "jdk_pkg": "openjdk-6-jdk",
+    "java": "JDK 6",
+    "python": "Python 2",
+    "host": "Ubuntu 12.04/14.04 (Docker)",
+    "disk_gb": 100,
+    "ram_gb": 16,
+    "verified": false
+   }
+  },
+  {
+   "api": 19,
+   "android": "4.4",
+   "codename": "KitKat",
+   "name": "4.4 KitKat",
+   "aosp_tag_globs": [
+    "android-4.4*"
+   ],
+   "abis": [
+    "armeabi-v7a"
+   ],
+   "lunch_guess": {
+    "armeabi-v7a": "full-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:14.04",
+    "jdk_pkg": "openjdk-7-jdk",
+    "java": "JDK 6/7",
+    "python": "Python 2",
+    "host": "Ubuntu 14.04 (Docker)",
+    "disk_gb": 100,
+    "ram_gb": 16,
+    "verified": false
+   }
+  },
+  {
+   "api": 21,
+   "android": "5.0",
+   "codename": "Lollipop",
+   "name": "5.0 Lollipop",
+   "aosp_tag_globs": [
+    "android-5.0.*"
+   ],
+   "abis": [
+    "armeabi-v7a",
+    "arm64-v8a"
+   ],
+   "lunch_guess": {
+    "armeabi-v7a": "aosp_arm-eng",
+    "arm64-v8a": "aosp_arm64-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:14.04",
+    "jdk_pkg": "openjdk-7-jdk",
+    "java": "JDK 7",
+    "python": "Python 2",
+    "host": "Ubuntu 14.04 (Docker)",
+    "disk_gb": 150,
+    "ram_gb": 16,
+    "verified": false
+   }
+  },
+  {
+   "api": 22,
+   "android": "5.1",
+   "codename": "Lollipop",
+   "name": "5.1 Lollipop",
+   "aosp_tag_globs": [
+    "android-5.1.*"
+   ],
+   "abis": [
+    "armeabi-v7a",
+    "arm64-v8a"
+   ],
+   "lunch_guess": {
+    "armeabi-v7a": "aosp_arm-eng",
+    "arm64-v8a": "aosp_arm64-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:14.04",
+    "jdk_pkg": "openjdk-7-jdk",
+    "java": "JDK 7",
+    "python": "Python 2",
+    "host": "Ubuntu 14.04 (Docker)",
+    "disk_gb": 150,
+    "ram_gb": 16,
+    "verified": false
+   }
+  },
+  {
+   "api": 23,
+   "android": "6.0",
+   "codename": "Marshmallow",
+   "name": "6.0 Marshmallow",
+   "aosp_tag_globs": [
+    "android-6.0.*"
+   ],
+   "abis": [
+    "armeabi-v7a",
+    "arm64-v8a"
+   ],
+   "lunch_guess": {
+    "armeabi-v7a": "aosp_arm-eng",
+    "arm64-v8a": "aosp_arm64-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:14.04",
+    "jdk_pkg": "openjdk-7-jdk",
+    "java": "JDK 7",
+    "python": "Python 2",
+    "host": "Ubuntu 14.04 (Docker)",
+    "disk_gb": 150,
+    "ram_gb": 16,
+    "verified": false
+   }
+  },
+  {
+   "api": 24,
+   "android": "7.0",
+   "codename": "Nougat",
+   "name": "7.0 Nougat",
+   "aosp_tag_globs": [
+    "android-7.0.*"
+   ],
+   "abis": [
+    "armeabi-v7a",
+    "arm64-v8a"
+   ],
+   "lunch_guess": {
+    "armeabi-v7a": "aosp_arm-eng",
+    "arm64-v8a": "aosp_arm64-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:16.04",
+    "jdk_pkg": "openjdk-8-jdk",
+    "java": "OpenJDK 8",
+    "python": "Python 2",
+    "host": "Ubuntu 14.04/16.04 (Docker)",
+    "disk_gb": 200,
+    "ram_gb": 16,
+    "verified": false
+   }
+  },
+  {
+   "api": 25,
+   "android": "7.1",
+   "codename": "Nougat",
+   "name": "7.1 Nougat",
+   "aosp_tag_globs": [
+    "android-7.1.*"
+   ],
+   "abis": [
+    "armeabi-v7a",
+    "arm64-v8a"
+   ],
+   "lunch_guess": {
+    "armeabi-v7a": "aosp_arm-eng",
+    "arm64-v8a": "aosp_arm64-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:16.04",
+    "jdk_pkg": "openjdk-8-jdk",
+    "java": "OpenJDK 8",
+    "python": "Python 2",
+    "host": "Ubuntu 14.04/16.04 (Docker)",
+    "disk_gb": 200,
+    "ram_gb": 16,
+    "verified": false
+   }
+  },
+  {
+   "api": 26,
+   "android": "8.0",
+   "codename": "Oreo",
+   "name": "8.0 Oreo",
+   "aosp_tag_globs": [
+    "android-8.0.*"
+   ],
+   "abis": [
+    "armeabi-v7a",
+    "arm64-v8a"
+   ],
+   "lunch_guess": {
+    "armeabi-v7a": "aosp_arm-eng",
+    "arm64-v8a": "aosp_arm64-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:16.04",
+    "jdk_pkg": "openjdk-8-jdk",
+    "java": "OpenJDK 8",
+    "python": "Python 2",
+    "host": "Ubuntu 14.04/16.04 (Docker)",
+    "disk_gb": 200,
+    "ram_gb": 16,
+    "verified": false
+   }
+  },
+  {
+   "api": 27,
+   "android": "8.1",
+   "codename": "Oreo",
+   "name": "8.1 Oreo",
+   "aosp_tag_globs": [
+    "android-8.1.*"
+   ],
+   "abis": [
+    "armeabi-v7a",
+    "arm64-v8a"
+   ],
+   "lunch_guess": {
+    "armeabi-v7a": "aosp_arm-eng",
+    "arm64-v8a": "aosp_arm64-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:16.04",
+    "jdk_pkg": "openjdk-8-jdk",
+    "java": "OpenJDK 8",
+    "python": "Python 2",
+    "host": "Ubuntu 14.04/16.04 (Docker)",
+    "disk_gb": 200,
+    "ram_gb": 16,
+    "verified": false
+   }
+  },
+  {
+   "api": 28,
+   "android": "9",
+   "codename": "Pie",
+   "name": "9 Pie",
+   "aosp_tag_globs": [
+    "android-9.0.*"
+   ],
+   "abis": [
+    "armeabi-v7a",
+    "arm64-v8a"
+   ],
+   "lunch_guess": {
+    "armeabi-v7a": "aosp_arm-eng",
+    "arm64-v8a": "aosp_arm64-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:18.04",
+    "jdk_pkg": "openjdk-8-jdk",
+    "java": "OpenJDK 8/9",
+    "python": "Python 2",
+    "host": "Ubuntu 16.04/18.04 (Docker)",
+    "disk_gb": 250,
+    "ram_gb": 16,
+    "verified": false
+   }
+  },
+  {
+   "api": 29,
+   "android": "10",
+   "codename": "Q",
+   "name": "10 Q",
+   "aosp_tag_globs": [
+    "android-10.0.*"
+   ],
+   "abis": [
+    "armeabi-v7a",
+    "arm64-v8a"
+   ],
+   "lunch_guess": {
+    "armeabi-v7a": "aosp_arm-eng",
+    "arm64-v8a": "aosp_arm64-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:18.04",
+    "jdk_pkg": "openjdk-11-jdk",
+    "java": "JDK bawaan source",
+    "python": "Python 3",
+    "host": "Ubuntu 18.04/20.04",
+    "disk_gb": 300,
+    "ram_gb": 32,
+    "verified": false
+   }
+  },
+  {
+   "api": 30,
+   "android": "11",
+   "codename": "R",
+   "name": "11 R",
+   "aosp_tag_globs": [
+    "android-11.0.*"
+   ],
+   "abis": [
+    "armeabi-v7a",
+    "arm64-v8a"
+   ],
+   "lunch_guess": {
+    "armeabi-v7a": "aosp_arm-eng",
+    "arm64-v8a": "aosp_arm64-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:20.04",
+    "jdk_pkg": "openjdk-11-jdk",
+    "java": "JDK bawaan source",
+    "python": "Python 3",
+    "host": "Ubuntu 18.04/20.04",
+    "disk_gb": 300,
+    "ram_gb": 32,
+    "verified": false
+   }
+  },
+  {
+   "api": 31,
+   "android": "12",
+   "codename": "S",
+   "name": "12 S",
+   "aosp_tag_globs": [
+    "android-12.0.*"
+   ],
+   "abis": [
+    "arm64-v8a"
+   ],
+   "lunch_guess": {
+    "arm64-v8a": "aosp_arm64-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:20.04",
+    "jdk_pkg": "openjdk-11-jdk",
+    "java": "OpenJDK 11 bawaan source",
+    "python": "Python 3",
+    "host": "Ubuntu 20.04",
+    "disk_gb": 400,
+    "ram_gb": 32,
+    "verified": false
+   }
+  },
+  {
+   "api": 32,
+   "android": "12L",
+   "codename": "Sv2",
+   "name": "12L Sv2",
+   "aosp_tag_globs": [
+    "android-12.1.*"
+   ],
+   "abis": [
+    "arm64-v8a"
+   ],
+   "lunch_guess": {
+    "arm64-v8a": "aosp_arm64-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:20.04",
+    "jdk_pkg": "openjdk-11-jdk",
+    "java": "OpenJDK 11 bawaan source",
+    "python": "Python 3",
+    "host": "Ubuntu 20.04",
+    "disk_gb": 400,
+    "ram_gb": 32,
+    "verified": false
+   }
+  },
+  {
+   "api": 33,
+   "android": "13",
+   "codename": "Tiramisu",
+   "name": "13 Tiramisu",
+   "aosp_tag_globs": [
+    "android-13.0.*"
+   ],
+   "abis": [
+    "arm64-v8a"
+   ],
+   "lunch_guess": {
+    "arm64-v8a": "aosp_arm64-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:22.04",
+    "jdk_pkg": "openjdk-11-jdk",
+    "java": "OpenJDK 11 bawaan source",
+    "python": "Python 3",
+    "host": "Ubuntu 22.04",
+    "disk_gb": 400,
+    "ram_gb": 32,
+    "verified": false
+   }
+  },
+  {
+   "api": 34,
+   "android": "14",
+   "codename": "Upside Down Cake",
+   "name": "14 Upside Down Cake",
+   "aosp_tag_globs": [
+    "android-14.0.*"
+   ],
+   "abis": [
+    "arm64-v8a"
+   ],
+   "lunch_guess": {
+    "arm64-v8a": "aosp_arm64-trunk_staging-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:22.04",
+    "jdk_pkg": "openjdk-17-jdk",
+    "java": "OpenJDK 17 bawaan source",
+    "python": "Python 3",
+    "host": "Ubuntu 22.04",
+    "disk_gb": 450,
+    "ram_gb": 32,
+    "verified": false
+   }
+  },
+  {
+   "api": 35,
+   "android": "15",
+   "codename": "Vanilla Ice Cream",
+   "name": "15 Vanilla Ice Cream",
+   "aosp_tag_globs": [
+    "android-15.0.*"
+   ],
+   "abis": [
+    "arm64-v8a"
+   ],
+   "lunch_guess": {
+    "arm64-v8a": "aosp_arm64-trunk_staging-eng"
+   },
+   "build": {
+    "docker_base": "ubuntu:22.04",
+    "jdk_pkg": "openjdk-17-jdk",
+    "java": "OpenJDK 17 bawaan source",
+    "python": "Python 3",
+    "host": "Ubuntu 22.04",
+    "disk_gb": 500,
+    "ram_gb": 32,
+    "verified": false
+   }
+  }
+ ]
+}
