@@ -18,6 +18,7 @@ DONOR = {
     "init.rc": b"x",
     "system/etc/init/netd.rc": b"service netd\n class svc\n",
     "system/etc/init/vold.rc": b"service vold\n class svc\n",
+    "system/etc/seccomp_policy/mediaextractor.policy": b"# for twoyi\nmemfd_create: 1\n",
     "system/lib64/libandroid_runtime.so": b"runtime-twoyi seccomp_skip_marker",
     "system/lib64/libprocessgroup.so": b"pg-twoyi",
     "system/lib64/libart.so": b"art",
@@ -37,6 +38,7 @@ class RcTest(unittest.TestCase):
         g = self.groups("twoyi")
         self.assertEqual(g["system/etc/init/netd.rc"], "rc")
         self.assertEqual(g["system/etc/init/vold.rc"], "rc")
+        self.assertEqual(g["system/etc/seccomp_policy/mediaextractor.policy"], "policy")
         g = self.groups("google")
         self.assertNotIn("system/etc/init/netd.rc", g)
 
