@@ -13,7 +13,10 @@ Pemakaian: seccomp_probe.py --out out.txt google=work/rootfs twoyi=twoyi/rootfs/
 import argparse, lzma, os, re, shutil, subprocess, sys, tempfile
 
 DEFAULT_LIB = "system/lib64/libandroid_runtime.so"
-DEFAULT_PAT = r"seccomp|Seccomp"
+# Seccomp: sudah dibahas (lihat patch_zygote_seccomp.py). FileDescriptor*: zygote 22 Des abort di
+# Zygote.cpp:523 "Unable to construct file descriptor table"; string "Not whitelisted : ", "Unsupported st_mode " dan
+# ") with empty path." ada di Google tapi TIDAK di Twoyi (FileDescriptorInfo::CreateFromFd diubah Twoyi).
+DEFAULT_PAT = r"seccomp|Seccomp|FileDescriptorInfo|FileDescriptorTable"
 
 
 def tool(*names):
@@ -60,7 +63,7 @@ def symbols(lib, nm):
     return rows, (src + "+" if src else "") + ".dynsym"
 
 
-def probe(label, root, rel, pat, od, nm, out, limit=400):
+def probe(label, root, rel, pat, od, nm, out, limit=700):
     lib = os.path.join(root, rel)
     out.append(f"##### {label}: {rel}")
     if not os.path.isfile(lib):
